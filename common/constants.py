@@ -120,3 +120,20 @@ class DynamicRuleType(models.TextChoices):
     WEEKEND = 'WEEKEND', 'Weekend Pricing'
 
 
+class ScannerReasonCode(models.TextChoices):
+    """
+    Machine-readable status and rejection codes for the Conductor Scanner App.
+    """
+    VALID = 'VALID', 'Valid Ticket'
+    BOARDED = 'BOARDED', 'Boarded Successfully'
+    INVALID_SIGNATURE = 'INVALID_SIGNATURE', 'Invalid or Tampered QR Signature'
+    TICKET_NOT_FOUND = 'TICKET_NOT_FOUND', 'Ticket Not Found'
+    WRONG_TRIP = 'WRONG_TRIP', 'Wrong Trip'
+    ALREADY_BOARDED = 'ALREADY_BOARDED', 'Already Boarded'
+    TICKET_CANCELLED = 'TICKET_CANCELLED', 'Ticket Cancelled'
+    TICKET_EXPIRED = 'TICKET_EXPIRED', 'Ticket Expired'
+    TRIP_NOT_ASSIGNED = 'TRIP_NOT_ASSIGNED', 'Conductor Not Assigned to Trip'
+    INVALID_TICKET_STATE = 'INVALID_TICKET_STATE', 'Invalid Ticket State'
+
+
+

@@ -10,11 +10,14 @@ import uuid
 from typing import List, Dict, Any, Optional
 from django.db import transaction
 from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied
 from common.exceptions import BusinessLogicError
 from common.constants import (
     BookingStatus,
     BookingSeatStatus,
     TicketStatus,
+    UserRole,
+    ScannerReasonCode,
 )
 from bookings.models import Booking, BookingSeat
 from trips.models import Trip
@@ -26,6 +29,33 @@ class TicketService:
     """
     Core Domain Service managing ticket lifecycle, conductor validation, and manifests.
     """
+
+    @staticmethod
+    def verify_conductor_trip_access(user, trip: Trip) -> None:
+        """
+        Ensures the authenticated user is authorized to operate on the given trip.
+        - CONDUCTOR users must be explicitly assigned to `trip.conductor`.
+        - OPERATOR, COUNTER_AGENT, SUPER_ADMIN, and non-conductor staff have global access.
+        """
+        if not user or not user.is_authenticated:
+            raise PermissionDenied("Authentication credentials were not provided.")
+
+        if user.role == UserRole.CONDUCTOR:
+            if trip.conductor and trip.conductor.user_id == user.id:
+                return
+            raise PermissionDenied(
+                f"You are not assigned as the conductor for trip '{trip.trip_number}'.",
+                code=ScannerReasonCode.TRIP_NOT_ASSIGNED
+            )
+
+        if (
+            user.role in (UserRole.OPERATOR, UserRole.SUPER_ADMIN, UserRole.COUNTER_AGENT)
+            or user.is_superuser
+            or user.is_staff
+        ):
+            return
+
+        raise PermissionDenied("You do not have permission to access conductor scanner endpoints.")
 
     @classmethod
     @transaction.atomic
@@ -92,6 +122,7 @@ class TicketService:
             return {
                 "is_valid": False,
                 "can_board": False,
+                "reason_code": ScannerReasonCode.INVALID_SIGNATURE,
                 "message": sig_msg,
                 "ticket": None,
                 "payload": None
@@ -104,6 +135,7 @@ class TicketService:
             'booking_seat__from_stop__terminal',
             'booking_seat__to_stop__terminal',
             'booking_seat__trip__bus',
+            'booking_seat__trip__conductor__user',
             'boarded_by'
         ).first()
 
@@ -111,6 +143,7 @@ class TicketService:
             return {
                 "is_valid": True,
                 "can_board": False,
+                "reason_code": ScannerReasonCode.TICKET_NOT_FOUND,
                 "message": f"Ticket '{ticket_number}' not found in active database.",
                 "ticket": None,
                 "payload": payload
@@ -121,6 +154,7 @@ class TicketService:
             return {
                 "is_valid": True,
                 "can_board": False,
+                "reason_code": ScannerReasonCode.WRONG_TRIP,
                 "message": f"Wrong Trip: Ticket is for Trip '{ticket.trip.trip_number}', not current trip.",
                 "ticket": ticket,
                 "payload": payload
@@ -133,6 +167,7 @@ class TicketService:
             return {
                 "is_valid": True,
                 "can_board": False,
+                "reason_code": ScannerReasonCode.ALREADY_BOARDED,
                 "message": f"Already Boarded: Passenger boarded at {time_str} by {conductor_label}.",
                 "ticket": ticket,
                 "payload": payload
@@ -142,6 +177,7 @@ class TicketService:
             return {
                 "is_valid": True,
                 "can_board": False,
+                "reason_code": ScannerReasonCode.TICKET_CANCELLED,
                 "message": "Boarding Denied: Ticket has been cancelled.",
                 "ticket": ticket,
                 "payload": payload
@@ -151,7 +187,18 @@ class TicketService:
             return {
                 "is_valid": True,
                 "can_board": False,
+                "reason_code": ScannerReasonCode.TICKET_EXPIRED,
                 "message": "Boarding Denied: Ticket has expired.",
+                "ticket": ticket,
+                "payload": payload
+            }
+
+        if ticket.status != TicketStatus.ISSUED:
+            return {
+                "is_valid": True,
+                "can_board": False,
+                "reason_code": ScannerReasonCode.INVALID_TICKET_STATE,
+                "message": f"Boarding Denied: Ticket status is '{ticket.get_status_display()}'.",
                 "ticket": ticket,
                 "payload": payload
             }
@@ -159,6 +206,7 @@ class TicketService:
         return {
             "is_valid": True,
             "can_board": True,
+            "reason_code": ScannerReasonCode.VALID,
             "message": "Valid ticket. Cleared for boarding.",
             "ticket": ticket,
             "payload": payload
@@ -180,42 +228,62 @@ class TicketService:
         and logs conductor audit data.
         """
         ticket_qs = Ticket.objects.select_for_update().select_related(
-            'booking_seat__booking', 'booking_seat__seat', 'booking_seat__trip', 'boarded_by'
+            'booking_seat__booking', 'booking_seat__seat', 'booking_seat__trip__conductor__user', 'boarded_by'
         )
 
         ticket = None
         if qr_token:
             is_valid_sig, payload, sig_msg = verify_qr_payload(qr_token)
             if not is_valid_sig or not payload:
-                raise BusinessLogicError(sig_msg)
+                raise BusinessLogicError(sig_msg, code=ScannerReasonCode.INVALID_SIGNATURE)
             t_num = payload.get('ticket_number')
             ticket = ticket_qs.filter(ticket_number=t_num).first()
         elif ticket_number:
             ticket = ticket_qs.filter(ticket_number=ticket_number.strip().upper()).first()
         else:
-            raise BusinessLogicError("Either qr_token or ticket_number must be provided.")
+            raise BusinessLogicError(
+                "Either qr_token or ticket_number must be provided.",
+                code=ScannerReasonCode.INVALID_TICKET_STATE
+            )
 
         if not ticket:
-            raise BusinessLogicError("Ticket record not found.")
+            raise BusinessLogicError("Ticket record not found.", code=ScannerReasonCode.TICKET_NOT_FOUND)
 
         # Invariant 1: Trip match
         if trip_id and ticket.trip.id != trip_id:
             raise BusinessLogicError(
-                f"Trip mismatch: Ticket is for Trip '{ticket.trip.trip_number}', not current trip."
+                f"Trip mismatch: Ticket is for Trip '{ticket.trip.trip_number}', not current trip.",
+                code=ScannerReasonCode.WRONG_TRIP
             )
+
+        # Invariant 1b: Conductor assignment check (when conductor_user is provided)
+        if conductor_user is not None:
+            cls.verify_conductor_trip_access(conductor_user, ticket.trip)
 
         # Invariant 2: Double-boarding anti-fraud guard
         if ticket.status == TicketStatus.BOARDED:
             c_name = ticket.boarded_by.phone if ticket.boarded_by else "Staff"
             t_str = ticket.boarded_at.strftime("%H:%M:%S") if ticket.boarded_at else "earlier"
             raise BusinessLogicError(
-                f"Anti-Fraud Alert: Ticket '{ticket.ticket_number}' was already boarded at {t_str} by {c_name}."
+                f"Anti-Fraud Alert: Ticket '{ticket.ticket_number}' was already boarded at {t_str} by {c_name}.",
+                code=ScannerReasonCode.ALREADY_BOARDED
             )
 
         # Invariant 3: Must be in ISSUED state
+        if ticket.status == TicketStatus.CANCELLED:
+            raise BusinessLogicError(
+                "Boarding rejected: Ticket status is 'Cancelled'.",
+                code=ScannerReasonCode.TICKET_CANCELLED
+            )
+        if ticket.status == TicketStatus.EXPIRED:
+            raise BusinessLogicError(
+                "Boarding rejected: Ticket status is 'Expired'.",
+                code=ScannerReasonCode.TICKET_EXPIRED
+            )
         if ticket.status != TicketStatus.ISSUED:
             raise BusinessLogicError(
-                f"Boarding rejected: Ticket status is '{ticket.get_status_display()}'."
+                f"Boarding rejected: Ticket status is '{ticket.get_status_display()}'.",
+                code=ScannerReasonCode.INVALID_TICKET_STATE
             )
 
         # Mark ticket as BOARDED

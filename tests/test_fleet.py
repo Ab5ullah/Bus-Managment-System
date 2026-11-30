@@ -268,3 +268,49 @@ class TestCrewManagement:
             "phone": "+923005559999",
         }, format='json')
         assert dup_res.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_super_admin_creates_conductor_with_password_and_no_otp_needed(self, api_client):
+        from accounts.models import User
+        from common.constants import UserRole
+
+        super_admin = User.objects.create_superuser(
+            phone="+923009990000",
+            email="superadmin_fleet@busms.com",
+            password="SuperPassword123!"
+        )
+        api_client.force_authenticate(user=super_admin)
+        list_url = reverse('fleet:conductors-list')
+
+        create_res = api_client.post(list_url, {
+            "full_name": "Bilal Conductor",
+            "employee_id": "EMP-CND-002",
+            "phone": "+923005554321",
+            "email": "bilal.cond@busms.com",
+            "password": "ConductorPass123!",
+            "status": "AVAILABLE"
+        }, format='json')
+        assert create_res.status_code == status.HTTP_201_CREATED
+        data = create_res.data['data']
+        assert data['user'] is not None
+        assert data['user_email'] == "bilal.cond@busms.com"
+        assert 'password' not in data
+
+        # Verify User is created as verified CONDUCTOR (no OTP needed)
+        cond_user = User.objects.get(id=data['user'])
+        assert cond_user.role == UserRole.CONDUCTOR
+        assert cond_user.is_verified is True
+
+        # Conductor can log in immediately without OTP verification
+        anon_client = APIClient()
+        login_res = anon_client.post('/api/auth/login/', {
+            "identifier": "+923005554321",
+            "password": "ConductorPass123!"
+        }, format='json')
+        assert login_res.status_code == status.HTTP_200_OK
+        access_token = login_res.data['data']['tokens']['access']
+
+        # Can access /api/trips/my-trips/ immediately
+        anon_client.credentials(HTTP_AUTHORIZATION=f"Bearer {access_token}")
+        trips_res = anon_client.get('/api/trips/my-trips/')
+        assert trips_res.status_code == status.HTTP_200_OK
+        assert trips_res.data['data'] == []

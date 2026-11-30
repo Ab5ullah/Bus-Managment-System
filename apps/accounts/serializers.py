@@ -172,3 +172,41 @@ class SavedPassengerSerializer(serializers.ModelSerializer):
 class DeleteAccountSerializer(serializers.Serializer):
     """Serializer requiring password confirmation before deleting account."""
     password = serializers.CharField(write_only=True, required=True)
+
+
+class StaffAccountSerializer(serializers.ModelSerializer):
+    """Serializer for displaying active staff user accounts."""
+    role_display = serializers.CharField(source='get_role_display', read_only=True)
+    full_name = serializers.SerializerMethodField()
+    employee_id = serializers.SerializerMethodField()
+    conductor_id = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = [
+            'id', 'phone', 'email', 'role', 'role_display',
+            'full_name', 'employee_id', 'conductor_id',
+            'is_active', 'is_verified', 'is_staff', 'is_superuser',
+            'created_at',
+        ]
+        read_only_fields = fields
+
+    def get_full_name(self, obj) -> str | None:
+        cond = getattr(obj, 'conductor_profile', None)
+        if cond:
+            return cond.full_name
+        drv = getattr(obj, 'driver_profile', None)
+        if drv:
+            return drv.full_name
+        prof = getattr(obj, 'profile', None)
+        if prof:
+            return prof.full_name
+        return None
+
+    def get_employee_id(self, obj) -> str | None:
+        cond = getattr(obj, 'conductor_profile', None)
+        return cond.employee_id if cond else None
+
+    def get_conductor_id(self, obj) -> str | None:
+        cond = getattr(obj, 'conductor_profile', None)
+        return str(cond.id) if cond else None

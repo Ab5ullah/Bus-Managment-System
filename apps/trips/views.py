@@ -9,7 +9,8 @@ from rest_framework.response import Response
 from drf_spectacular.utils import extend_schema, OpenApiResponse
 
 from common.responses import api_success
-from accounts.permissions import IsOperator
+from common.constants import UserRole
+from accounts.permissions import IsOperator, IsConductor
 from routes.models import Route, RouteStop
 from fleet.models import Bus, Seat, Driver, Conductor
 from .models import Trip, TripSeatBlock, FareRule
@@ -23,6 +24,7 @@ from .serializers import (
     BlockSeatInputSerializer,
     FareRuleSerializer,
     FareCalculationQuerySerializer,
+    ConductorTripSerializer,
 )
 
 
@@ -41,6 +43,8 @@ class TripViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['list', 'retrieve', 'calculate_fare']:
             return [AllowAny()]
+        if self.action == 'my_trips':
+            return [IsConductor()]
         return [IsOperator()]
 
     def get_serializer_class(self):
@@ -205,6 +209,45 @@ class TripViewSet(viewsets.ModelViewSet):
                 "currency": "PKR"
             },
             message=f"Fare calculated: PKR {fare}"
+        )
+
+    @extend_schema(
+        summary="List Assigned Trips for Conductor",
+        description=(
+            "Returns scheduled/active trips assigned to the authenticated conductor. "
+            "Supports optional ?date=YYYY-MM-DD and ?status=SCHEDULED,DEPARTED filters."
+        ),
+        responses={200: ConductorTripSerializer(many=True)},
+        tags=["Trips: Scheduled Journeys"]
+    )
+    @action(detail=False, methods=['get'], url_path='my-trips', permission_classes=[IsConductor])
+    def my_trips(self, request):
+        user = request.user
+        queryset = Trip.objects.select_related(
+            'route__origin', 'route__destination', 'bus', 'driver', 'conductor'
+        )
+
+        if user.role == UserRole.CONDUCTOR:
+            queryset = queryset.filter(conductor__user=user)
+        elif not (user.role in (UserRole.OPERATOR, UserRole.SUPER_ADMIN) or user.is_staff or user.is_superuser):
+            queryset = queryset.none()
+
+        date_str = request.query_params.get('date')
+        if date_str:
+            queryset = queryset.filter(departure_datetime__date=date_str)
+
+        status_param = request.query_params.get('status')
+        if status_param:
+            statuses = [s.strip().upper() for s in status_param.split(',') if s.strip()]
+            queryset = queryset.filter(status__in=statuses)
+        else:
+            queryset = queryset.exclude(status='CANCELLED')
+
+        queryset = queryset.order_by('departure_datetime')
+        serializer = ConductorTripSerializer(queryset, many=True)
+        return api_success(
+            data=serializer.data,
+            message=f"Retrieved {len(serializer.data)} assigned trip(s)."
         )
 
 

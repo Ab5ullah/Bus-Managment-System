@@ -27,8 +27,10 @@ DEBUG = os.getenv('DEBUG', 'True').lower() in ('true', '1', 'yes')
 ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,0.0.0.0,testserver,10.0.2.2').split(',') if h.strip()]
 if 'testserver' not in ALLOWED_HOSTS:
     ALLOWED_HOSTS.append('testserver')
-if DEBUG and '10.0.2.2' not in ALLOWED_HOSTS:
-    ALLOWED_HOSTS.append('10.0.2.2')
+if DEBUG:
+    for dev_host in ['10.0.2.2', '.ngrok-free.dev', '.ngrok-free.app', '.ngrok.io', '.loca.lt']:
+        if dev_host not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(dev_host)
 
 CSRF_TRUSTED_ORIGINS = [
     h.strip() for h in os.getenv(
@@ -36,6 +38,16 @@ CSRF_TRUSTED_ORIGINS = [
         'http://localhost:8000,http://127.0.0.1:8000,http://0.0.0.0:8000'
     ).split(',') if h.strip()
 ]
+if DEBUG:
+    for dev_origin in [
+        'https://*.ngrok-free.dev',
+        'https://*.ngrok-free.app',
+        'https://*.ngrok.io',
+        'https://*.loca.lt',
+        'http://10.0.2.2:8000',
+    ]:
+        if dev_origin not in CSRF_TRUSTED_ORIGINS:
+            CSRF_TRUSTED_ORIGINS.append(dev_origin)
 
 RENDER_EXTERNAL_HOSTNAME = os.getenv('RENDER_EXTERNAL_HOSTNAME')
 if RENDER_EXTERNAL_HOSTNAME:

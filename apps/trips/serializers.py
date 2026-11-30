@@ -69,6 +69,58 @@ class TripListSerializer(serializers.ModelSerializer):
         return max(0, total - len(unavailable_ids))
 
 
+class ConductorTripSerializer(serializers.ModelSerializer):
+    """
+    Serializer for the Conductor Scanner App's 'My Trips' screen.
+    Includes terminal names and live boarding counts.
+    """
+    route_code = serializers.CharField(source='route.code', read_only=True)
+    route_name = serializers.CharField(source='route.name', read_only=True)
+    origin_city = serializers.CharField(source='route.origin.city', read_only=True)
+    origin_terminal = serializers.CharField(source='route.origin.name', read_only=True)
+    destination_city = serializers.CharField(source='route.destination.city', read_only=True)
+    destination_terminal = serializers.CharField(source='route.destination.name', read_only=True)
+    bus_registration = serializers.CharField(source='bus.registration_number', read_only=True)
+    bus_type = serializers.CharField(source='bus.bus_type', read_only=True)
+    bus_type_display = serializers.CharField(source='bus.get_bus_type_display', read_only=True)
+    total_seats = serializers.IntegerField(source='bus.total_seats', read_only=True)
+    driver_name = serializers.CharField(source='driver.full_name', read_only=True, default=None)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    boarding_stats = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Trip
+        fields = [
+            'id', 'trip_number', 'status', 'status_display',
+            'route_code', 'route_name',
+            'origin_city', 'origin_terminal',
+            'destination_city', 'destination_terminal',
+            'bus_registration', 'bus_type', 'bus_type_display',
+            'total_seats', 'driver_name',
+            'departure_datetime', 'arrival_datetime',
+            'boarding_stats',
+        ]
+
+    def get_boarding_stats(self, obj) -> dict:
+        if not apps.is_installed('tickets'):
+            return {"total_booked": 0, "total_boarded": 0, "pending_boarding": 0}
+        try:
+            Ticket = apps.get_model('tickets', 'Ticket')
+            qs = Ticket.objects.filter(
+                booking_seat__trip=obj,
+                status__in=['ISSUED', 'BOARDED']
+            )
+            total_booked = qs.count()
+            total_boarded = qs.filter(status='BOARDED').count()
+            return {
+                "total_booked": total_booked,
+                "total_boarded": total_boarded,
+                "pending_boarding": max(0, total_booked - total_boarded),
+            }
+        except LookupError:
+            return {"total_booked": 0, "total_boarded": 0, "pending_boarding": 0}
+
+
 class TripSeatBlockSerializer(serializers.ModelSerializer):
     """
     Serializer for seats blocked for a specific trip.

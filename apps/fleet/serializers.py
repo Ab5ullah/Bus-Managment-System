@@ -1,10 +1,14 @@
 """
 Serializers for Fleet Management: Buses, Dynamic Seat Layouts, and Crew.
 """
+from django.db import transaction
+from django.contrib.auth import get_user_model
 from rest_framework import serializers
-from common.constants import BusType, BusStatus, SeatType
+from common.constants import BusType, BusStatus, SeatType, UserRole
 from .models import Bus, Seat, Driver, Conductor, CrewStatus
 from .services import generate_bus_seat_matrix
+
+User = get_user_model()
 
 
 class SeatSerializer(serializers.ModelSerializer):
@@ -138,16 +142,35 @@ class DriverSerializer(serializers.ModelSerializer):
 
 
 class ConductorSerializer(serializers.ModelSerializer):
-    """CRUD serializer for conductors."""
+    """
+    CRUD serializer for conductors.
+    Operators/Super Admins can optionally pass `password` (and `email`) to
+    automatically provision or update the conductor's login account (role=CONDUCTOR).
+    """
     status_display = serializers.CharField(source='get_status_display', read_only=True)
+    password = serializers.CharField(
+        write_only=True,
+        required=False,
+        min_length=8,
+        style={'input_type': 'password'},
+        help_text="Optional login password. Creates/updates a verified CONDUCTOR user account."
+    )
+    email = serializers.EmailField(
+        write_only=True,
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        help_text="Optional email for the conductor's user account."
+    )
+    user_email = serializers.EmailField(source='user.email', read_only=True, default=None)
 
     class Meta:
         model = Conductor
         fields = [
-            'id', 'user', 'full_name', 'employee_id', 'phone',
-            'status', 'status_display', 'is_active', 'created_at'
+            'id', 'user', 'user_email', 'full_name', 'employee_id', 'phone',
+            'email', 'password', 'status', 'status_display', 'is_active', 'created_at'
         ]
-        read_only_fields = ['id', 'status_display', 'created_at']
+        read_only_fields = ['id', 'user_email', 'status_display', 'created_at']
 
     def validate_employee_id(self, value):
         cleaned = value.strip().upper()
@@ -157,3 +180,66 @@ class ConductorSerializer(serializers.ModelSerializer):
         if query.exists():
             raise serializers.ValidationError("A conductor with this employee ID already exists.")
         return cleaned
+
+    def validate(self, attrs):
+        password = attrs.get('password')
+        email = attrs.get('email')
+        phone = attrs.get('phone', getattr(self.instance, 'phone', None))
+
+        if password and not self.instance and not attrs.get('user'):
+            if User.objects.filter(phone=phone).exists():
+                raise serializers.ValidationError({
+                    "phone": "A user account with this phone number already exists."
+                })
+            if email and User.objects.filter(email=email).exists():
+                raise serializers.ValidationError({
+                    "email": "A user account with this email already exists."
+                })
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        password = validated_data.pop('password', None)
+        email = validated_data.pop('email', None) or None
+
+        if password and not validated_data.get('user'):
+            user = User.objects.create_user(
+                phone=validated_data['phone'],
+                email=email,
+                password=password,
+                role=UserRole.CONDUCTOR,
+                is_verified=True,
+            )
+            validated_data['user'] = user
+
+        return super().create(validated_data)
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        password = validated_data.pop('password', None)
+        email = validated_data.pop('email', None)
+
+        instance = super().update(instance, validated_data)
+
+        if password:
+            if instance.user:
+                instance.user.set_password(password)
+                if email is not None:
+                    instance.user.email = email or None
+                instance.user.save()
+            else:
+                if User.objects.filter(phone=instance.phone).exists():
+                    raise serializers.ValidationError({
+                        "phone": "A user account with this phone number already exists."
+                    })
+                user = User.objects.create_user(
+                    phone=instance.phone,
+                    email=email or None,
+                    password=password,
+                    role=UserRole.CONDUCTOR,
+                    is_verified=True,
+                )
+                instance.user = user
+                instance.save(update_fields=['user', 'updated_at'])
+
+        return instance

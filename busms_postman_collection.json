@@ -526,6 +526,31 @@
             "url": "{{base_url}}/api/accounts/delete-account/"
           },
           "response": []
+        },
+        {
+          "name": "List Active Staff Accounts (Admin/Operator)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/accounts/staff/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "accounts",
+                "staff",
+                ""
+              ]
+            },
+            "description": "Lists active staff accounts (CONDUCTOR, COUNTER_AGENT, OPERATOR, SUPER_ADMIN). Supports ?role=CONDUCTOR, ?is_active=true|false, and ?search=..."
+          }
         }
       ]
     },
@@ -1005,6 +1030,31 @@
               "body": "{\n  \"success\": true,\n  \"data\": { \"id\": \"uuid\", \"fare_amount\": \"2000.00\" }\n}"
             }
           ]
+        },
+        {
+          "name": "Conductor My Trips (Scanner App)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/trips/my-trips/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "trips",
+                "my-trips",
+                ""
+              ]
+            },
+            "description": "Lists scheduled/active trips assigned to the authenticated conductor with live boarding counts. Supports ?date=YYYY-MM-DD and ?status=SCHEDULED,DEPARTED."
+          }
         }
       ]
     },
@@ -1500,7 +1550,13 @@
           "name": "Get Single Ticket Detail",
           "request": {
             "method": "GET",
-            "url": "{{base_url}}/api/tickets/{{ticket_number}}/"
+            "url": "{{base_url}}/api/tickets/{{ticket_number}}/",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ]
           },
           "response": [
             {
@@ -1536,13 +1592,18 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
               }
             ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"qr_token\": \"{{qr_token}}\",\n  \"trip_id\": \"{{trip_id}}\"\n}"
             },
-            "url": "{{base_url}}/api/tickets/validate-qr/"
+            "url": "{{base_url}}/api/tickets/validate-qr/",
+            "description": "Requires Conductor/Operator auth & trip assignment. Returns reason_code: VALID, ALREADY_BOARDED, WRONG_TRIP, INVALID_SIGNATURE, TICKET_CANCELLED, TICKET_EXPIRED, TICKET_NOT_FOUND, or TRIP_NOT_ASSIGNED (403)."
           },
           "response": [
             {
@@ -1572,7 +1633,8 @@
               "mode": "raw",
               "raw": "{\n  \"ticket_number\": \"{{ticket_number}}\",\n  \"trip_id\": \"{{trip_id}}\"\n}"
             },
-            "url": "{{base_url}}/api/tickets/board/"
+            "url": "{{base_url}}/api/tickets/board/",
+            "description": "Requires Conductor/Operator auth & trip assignment. Returns reason_code: BOARDED on 200, or error.code in {ALREADY_BOARDED, WRONG_TRIP, INVALID_SIGNATURE, TICKET_CANCELLED, TICKET_EXPIRED, TICKET_NOT_FOUND, TRIP_NOT_ASSIGNED}."
           },
           "response": [
             {
@@ -1588,7 +1650,13 @@
           "name": "Conductor Trip Passenger Manifest",
           "request": {
             "method": "GET",
-            "url": "{{base_url}}/api/tickets/manifest/{{trip_id}}/"
+            "url": "{{base_url}}/api/tickets/manifest/{{trip_id}}/",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ]
           },
           "response": [
             {

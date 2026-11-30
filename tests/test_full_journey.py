@@ -22,7 +22,7 @@ from common.constants import (
     TripStatus,
     UserRole,
 )
-from fleet.models import Bus, Driver
+from fleet.models import Bus, Driver, Conductor
 from fleet.services import generate_bus_seat_matrix
 from routes.models import Route, RouteStop, Terminal
 from trips.models import Trip
@@ -64,6 +64,12 @@ def e2e_infrastructure(db):
     )
     seats = generate_bus_seat_matrix(bus, rows=5)
     driver = Driver.objects.create(full_name="Driver E2E", phone="+923007778881", license_number="LIC-E2E")
+    conductor_profile = Conductor.objects.create(
+        user=conductor,
+        full_name="Conductor E2E",
+        employee_id="COND-E2E-01",
+        phone="+923007770002",
+    )
 
     # Departure 48 hours from now (>24h tier -> 90% refund policy)
     dep_time = timezone.now() + timedelta(hours=48)
@@ -72,6 +78,7 @@ def e2e_infrastructure(db):
         route=route,
         bus=bus,
         driver=driver,
+        conductor=conductor_profile,
         departure_datetime=dep_time,
         arrival_datetime=dep_time + timedelta(hours=5),
         base_fare=Decimal("2000.00"),

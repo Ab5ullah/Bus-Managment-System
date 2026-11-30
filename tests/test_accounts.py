@@ -475,3 +475,59 @@ class TestAccountDeletion:
             "full_name": "Re-Registered User",
         }, format='json')
         assert re_reg.status_code == status.HTTP_201_CREATED
+
+    def test_list_active_staff_accounts(self, api_client):
+        from fleet.models import Conductor
+
+        super_admin = User.objects.create_superuser(
+            phone="+923770000001",
+            email="super_staff@busms.com",
+            password="Password123!"
+        )
+        conductor_user = User.objects.create_user(
+            phone="+923770000002",
+            email="cond_staff@busms.com",
+            password="Password123!",
+            role=UserRole.CONDUCTOR,
+            is_verified=True,
+        )
+        Conductor.objects.create(
+            user=conductor_user,
+            full_name="Usman Conductor",
+            employee_id="COND-STF-01",
+            phone="+923770000002",
+        )
+        inactive_staff = User.objects.create_user(
+            phone="+923770000003",
+            role=UserRole.COUNTER_AGENT,
+            password="Password123!",
+            is_active=False,
+        )
+        passenger = User.objects.create_user(
+            phone="+923770000004",
+            role=UserRole.PASSENGER,
+            password="Password123!",
+        )
+
+        url = reverse('accounts:staff-list')
+
+        # Passenger forbidden
+        api_client.force_authenticate(user=passenger)
+        assert api_client.get(url).status_code == status.HTTP_403_FORBIDDEN
+
+        # Super Admin sees active staff only (excludes passenger & inactive_staff)
+        api_client.force_authenticate(user=super_admin)
+        res = api_client.get(url)
+        assert res.status_code == status.HTTP_200_OK
+        phones = [u['phone'] for u in res.data['data']]
+        assert "+923770000001" in phones
+        assert "+923770000002" in phones
+        assert "+923770000003" not in phones
+        assert "+923770000004" not in phones
+
+        # Filter by role=CONDUCTOR & search
+        res_cond = api_client.get(f"{url}?role=CONDUCTOR&search=Usman")
+        assert res_cond.status_code == status.HTTP_200_OK
+        assert len(res_cond.data['data']) == 1
+        assert res_cond.data['data'][0]['employee_id'] == "COND-STF-01"
+        assert res_cond.data['data'][0]['full_name'] == "Usman Conductor"

@@ -86,7 +86,11 @@ def custom_exception_handler(exc, context):
                 message = str(message['detail'])
             details = {}
         elif isinstance(exc, (PermissionDenied, DjangoPermissionDenied)):
-            error_code = "PERMISSION_DENIED"
+            detail_code = getattr(getattr(exc, 'detail', None), 'code', None)
+            if detail_code and str(detail_code) != 'permission_denied':
+                error_code = str(detail_code).upper()
+            else:
+                error_code = "PERMISSION_DENIED"
             message = getattr(exc, 'detail', "You do not have permission to perform this action.")
             if isinstance(message, dict) and 'detail' in message:
                 message = str(message['detail'])
@@ -105,7 +109,8 @@ def custom_exception_handler(exc, context):
             message = f"Request was throttled. Expected available in {wait_time} seconds." if wait_time else "Too many requests."
             details = {"wait_seconds": wait_time}
         elif hasattr(exc, 'default_code'):
-            error_code = str(exc.default_code).upper()
+            detail_code = getattr(getattr(exc, 'detail', None), 'code', None)
+            error_code = str(detail_code or exc.default_code).upper()
             if hasattr(exc, 'detail'):
                 message = str(exc.detail)
 

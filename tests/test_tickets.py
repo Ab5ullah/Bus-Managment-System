@@ -34,10 +34,11 @@ from common.constants import (
     PaymentMethod,
     TicketStatus,
     Gender,
+    ScannerReasonCode,
 )
 from common.exceptions import BusinessLogicError
 from accounts.models import User
-from fleet.models import Bus, Seat
+from fleet.models import Bus, Seat, Conductor
 from fleet.services import generate_bus_seat_matrix
 from routes.models import Terminal, Route, RouteStop
 from routes.services import RouteService
@@ -87,6 +88,20 @@ def test_network(db):
     )
     generate_bus_seat_matrix(bus, layout_type="2x2", rows=10, ladies_rows=[1, 2])
 
+    conductor = User.objects.create_user(
+        phone="+923008880001",
+        role=UserRole.CONDUCTOR,
+        password="ConductorPass123!",
+        is_verified=True,
+        is_staff=True
+    )
+    conductor_profile = Conductor.objects.create(
+        user=conductor,
+        full_name="Ali Conductor",
+        employee_id="COND-TK-01",
+        phone="+923008880001",
+    )
+
     now = timezone.now().replace(microsecond=0)
     dep = now + timedelta(days=1)
     arr = dep + timedelta(minutes=260)
@@ -94,6 +109,7 @@ def test_network(db):
         trip_number="TRIP-TK-001",
         route=route,
         bus=bus,
+        conductor=conductor_profile,
         departure_datetime=dep,
         arrival_datetime=arr,
         status=TripStatus.SCHEDULED,
@@ -104,20 +120,13 @@ def test_network(db):
     s0, s1, s2 = stops[0], stops[1], stops[2]
     FareService.set_fare_rule(route, s0, s2, Decimal("2000.00"))
 
-    conductor = User.objects.create_user(
-        phone="+923008880001",
-        role=UserRole.CONDUCTOR,
-        password="ConductorPass123!",
-        is_verified=True,
-        is_staff=True
-    )
-
     return {
         'route': route,
         'bus': bus,
         'trip': trip,
         'stops': stops,
         'conductor': conductor,
+        'conductor_profile': conductor_profile,
     }
 
 
@@ -299,7 +308,8 @@ class TestTicketService:
 @pytest.mark.django_db
 class TestTicketAPI:
 
-    def test_api_validate_qr(self, api_client, confirmed_booking):
+    def test_api_validate_qr(self, api_client, confirmed_booking, test_network):
+        api_client.force_authenticate(user=test_network['conductor'])
         tickets = TicketService.issue_tickets_for_booking(confirmed_booking)
         ticket = tickets[0]
 
@@ -310,9 +320,11 @@ class TestTicketAPI:
         data = response.data['data']
         assert data['is_valid'] is True
         assert data['can_board'] is True
+        assert data['reason_code'] == ScannerReasonCode.VALID
         assert data['ticket']['ticket_number'] == ticket.ticket_number
 
-    def test_api_board_passenger(self, api_client, confirmed_booking):
+    def test_api_board_passenger(self, api_client, confirmed_booking, test_network):
+        api_client.force_authenticate(user=test_network['conductor'])
         tickets = TicketService.issue_tickets_for_booking(confirmed_booking)
         ticket = tickets[0]
 
@@ -321,12 +333,14 @@ class TestTicketAPI:
 
         assert response.status_code == status.HTTP_200_OK
         assert response.data['data']['status'] == TicketStatus.BOARDED
+        assert response.data['data']['reason_code'] == ScannerReasonCode.BOARDED
 
-    def test_api_ticket_detail_and_pdf(self, api_client, confirmed_booking):
+    def test_api_ticket_detail_and_pdf(self, api_client, confirmed_booking, test_network):
         tickets = TicketService.issue_tickets_for_booking(confirmed_booking)
         ticket = tickets[0]
 
-        # Detail
+        # Detail (requires auth - conductor or owner)
+        api_client.force_authenticate(user=test_network['conductor'])
         det_url = reverse('ticket-detail', kwargs={'ticket_number': ticket.ticket_number})
         det_res = api_client.get(det_url)
         assert det_res.status_code == status.HTTP_200_OK
@@ -342,6 +356,7 @@ class TestTicketAPI:
         assert pdf_bytes.startswith(b'%PDF-')
 
     def test_api_trip_manifest(self, api_client, confirmed_booking, test_network):
+        api_client.force_authenticate(user=test_network['conductor'])
         trip = test_network['trip']
         TicketService.issue_tickets_for_booking(confirmed_booking)
 
@@ -352,3 +367,136 @@ class TestTicketAPI:
         data = response.data['data']
         assert data['stats']['total_booked'] == 2
         assert len(data['passengers']) == 2
+
+    def test_scanner_endpoints_require_auth_and_trip_assignment(self, api_client, confirmed_booking, test_network):
+        trip = test_network['trip']
+        tickets = TicketService.issue_tickets_for_booking(confirmed_booking)
+        ticket = tickets[0]
+
+        validate_url = reverse('ticket-validate-qr')
+        board_url = reverse('ticket-board')
+        manifest_url = reverse('ticket-trip-manifest', kwargs={'trip_id': trip.id})
+        detail_url = reverse('ticket-detail', kwargs={'ticket_number': ticket.ticket_number})
+
+        # 1. Unauthenticated -> 401
+        assert api_client.post(validate_url, {'qr_token': ticket.qr_token}, format='json').status_code == 401
+        assert api_client.post(board_url, {'ticket_number': ticket.ticket_number}, format='json').status_code == 401
+        assert api_client.get(manifest_url).status_code == 401
+        assert api_client.get(detail_url).status_code == 401
+
+        # 2. Unassigned conductor -> 403 TRIP_NOT_ASSIGNED
+        other_conductor = User.objects.create_user(
+            phone="+923008889999",
+            role=UserRole.CONDUCTOR,
+            password="Password123!",
+            is_verified=True,
+        )
+        api_client.force_authenticate(user=other_conductor)
+
+        res_val = api_client.post(validate_url, {'qr_token': ticket.qr_token, 'trip_id': str(trip.id)}, format='json')
+        assert res_val.status_code == 403
+        assert res_val.data['error']['code'] == ScannerReasonCode.TRIP_NOT_ASSIGNED
+
+        res_brd = api_client.post(board_url, {'ticket_number': ticket.ticket_number, 'trip_id': str(trip.id)}, format='json')
+        assert res_brd.status_code == 403
+        assert res_brd.data['error']['code'] == ScannerReasonCode.TRIP_NOT_ASSIGNED
+
+        res_man = api_client.get(manifest_url)
+        assert res_man.status_code == 403
+        assert res_man.data['error']['code'] == ScannerReasonCode.TRIP_NOT_ASSIGNED
+
+        res_det = api_client.get(detail_url)
+        assert res_det.status_code == 403
+        assert res_det.data['error']['code'] == ScannerReasonCode.TRIP_NOT_ASSIGNED
+
+    def test_scanner_structured_rejection_reason_codes(self, api_client, confirmed_booking, test_network):
+        api_client.force_authenticate(user=test_network['conductor'])
+        trip = test_network['trip']
+        tickets = TicketService.issue_tickets_for_booking(confirmed_booking)
+        ticket = tickets[0]
+
+        validate_url = reverse('ticket-validate-qr')
+        board_url = reverse('ticket-board')
+
+        # 1. Invalid signature -> INVALID_SIGNATURE
+        res_bad = api_client.post(validate_url, {'qr_token': "tampered.token.data"}, format='json')
+        assert res_bad.status_code == 200
+        assert res_bad.data['data']['can_board'] is False
+        assert res_bad.data['data']['reason_code'] == ScannerReasonCode.INVALID_SIGNATURE
+
+        # 2. Wrong trip -> WRONG_TRIP (on validate & board)
+        other_trip = Trip.objects.create(
+            trip_number="TRIP-TK-OTHER",
+            route=test_network['route'],
+            bus=test_network['bus'],
+            conductor=test_network['conductor_profile'],
+            departure_datetime=trip.departure_datetime + timedelta(days=2),
+            arrival_datetime=trip.arrival_datetime + timedelta(days=2),
+            status=TripStatus.SCHEDULED,
+            base_fare=Decimal("2000.00")
+        )
+        res_wt = api_client.post(validate_url, {'qr_token': ticket.qr_token, 'trip_id': str(other_trip.id)}, format='json')
+        assert res_wt.status_code == 200
+        assert res_wt.data['data']['can_board'] is False
+        assert res_wt.data['data']['reason_code'] == ScannerReasonCode.WRONG_TRIP
+
+        res_wt_brd = api_client.post(board_url, {'ticket_number': ticket.ticket_number, 'trip_id': str(other_trip.id)}, format='json')
+        assert res_wt_brd.status_code == 400
+        assert res_wt_brd.data['error']['code'] == ScannerReasonCode.WRONG_TRIP
+
+        # 3. Board successfully, then scan again -> ALREADY_BOARDED
+        res_ok = api_client.post(board_url, {'qr_token': ticket.qr_token, 'trip_id': str(trip.id)}, format='json')
+        assert res_ok.status_code == 200
+
+        res_dup_val = api_client.post(validate_url, {'qr_token': ticket.qr_token}, format='json')
+        assert res_dup_val.status_code == 200
+        assert res_dup_val.data['data']['can_board'] is False
+        assert res_dup_val.data['data']['reason_code'] == ScannerReasonCode.ALREADY_BOARDED
+
+        res_dup_brd = api_client.post(board_url, {'qr_token': ticket.qr_token}, format='json')
+        assert res_dup_brd.status_code == 400
+        assert res_dup_brd.data['error']['code'] == ScannerReasonCode.ALREADY_BOARDED
+
+    def test_conductor_my_trips_endpoint(self, api_client, confirmed_booking, test_network):
+        TicketService.issue_tickets_for_booking(confirmed_booking)
+        trip = test_network['trip']
+
+        # Create a second trip NOT assigned to this conductor
+        other_conductor = User.objects.create_user(
+            phone="+923008887777",
+            role=UserRole.CONDUCTOR,
+            password="Password123!",
+            is_verified=True,
+        )
+        other_cond_profile = Conductor.objects.create(
+            user=other_conductor,
+            full_name="Other Conductor",
+            employee_id="COND-TK-02",
+            phone="+923008887777",
+        )
+        Trip.objects.create(
+            trip_number="TRIP-TK-UNASSIGNED",
+            route=test_network['route'],
+            bus=test_network['bus'],
+            conductor=other_cond_profile,
+            departure_datetime=trip.departure_datetime + timedelta(days=3),
+            arrival_datetime=trip.arrival_datetime + timedelta(days=3),
+            status=TripStatus.SCHEDULED,
+            base_fare=Decimal("2000.00")
+        )
+
+        # Passenger forbidden
+        pax = User.objects.create_user(phone="+923001112233", role=UserRole.PASSENGER, password="Password123!")
+        api_client.force_authenticate(user=pax)
+        assert api_client.get('/api/trips/my-trips/').status_code == 403
+
+        # Assigned conductor sees only their trip with boarding stats
+        api_client.force_authenticate(user=test_network['conductor'])
+        res = api_client.get('/api/trips/my-trips/')
+        assert res.status_code == 200
+        trips_data = res.data['data']
+        assert len(trips_data) == 1
+        assert trips_data[0]['trip_number'] == trip.trip_number
+        assert trips_data[0]['boarding_stats']['total_booked'] == 2
+        assert trips_data[0]['boarding_stats']['total_boarded'] == 0
+        assert trips_data[0]['boarding_stats']['pending_boarding'] == 2

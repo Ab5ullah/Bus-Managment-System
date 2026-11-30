@@ -1,6 +1,7 @@
 """
 Views for Authentication, OTP Verification, Profile, and Saved Passengers.
 """
+from django.db.models import Q
 from rest_framework import status, viewsets
 from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -8,7 +9,9 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from drf_spectacular.utils import extend_schema, OpenApiResponse
 
 from common.responses import api_success
-from .models import PassengerProfile, SavedPassenger
+from common.constants import UserRole
+from .models import User, PassengerProfile, SavedPassenger
+from .permissions import IsOperator
 from .serializers import (
     RegisterSerializer,
     VerifyOTPSerializer,
@@ -21,6 +24,7 @@ from .serializers import (
     SavedPassengerSerializer,
     UserPublicSerializer,
     DeleteAccountSerializer,
+    StaffAccountSerializer,
 )
 from .services import AccountDeletionService
 
@@ -341,3 +345,64 @@ class SavedPassengerViewSet(viewsets.ModelViewSet):
         instance = self.get_object()
         self.perform_destroy(instance)
         return api_success(message="Passenger removed successfully.")
+
+
+class StaffAccountListView(APIView):
+    """
+    GET /api/accounts/staff/
+    Lists active staff accounts (Conductors, Counter Agents, Operators, Super Admins).
+    Restricted to Operators and Super Admins.
+    """
+    permission_classes = [IsOperator]
+
+    @extend_schema(
+        summary="List Active Staff Accounts",
+        description=(
+            "Returns active staff user accounts (CONDUCTOR, COUNTER_AGENT, OPERATOR, SUPER_ADMIN, or is_staff=True). "
+            "Supports optional ?role=CONDUCTOR, ?is_active=true|false, and ?search=<query> filters."
+        ),
+        responses={200: StaffAccountSerializer(many=True)},
+        tags=["Accounts"]
+    )
+    def get(self, request):
+        staff_roles = [
+            UserRole.CONDUCTOR,
+            UserRole.COUNTER_AGENT,
+            UserRole.OPERATOR,
+            UserRole.SUPER_ADMIN,
+        ]
+        queryset = User.objects.select_related(
+            'conductor_profile', 'driver_profile', 'profile'
+        ).filter(
+            Q(role__in=staff_roles) | Q(is_staff=True) | Q(is_superuser=True)
+        )
+
+        is_active_param = request.query_params.get('is_active')
+        if is_active_param is not None:
+            queryset = queryset.filter(is_active=(is_active_param.lower() == 'true'))
+        else:
+            queryset = queryset.filter(is_active=True)
+
+        role_param = request.query_params.get('role')
+        if role_param:
+            roles = [r.strip().upper() for r in role_param.split(',') if r.strip()]
+            queryset = queryset.filter(role__in=roles)
+
+        search_param = request.query_params.get('search')
+        if search_param:
+            q = search_param.strip()
+            queryset = queryset.filter(
+                Q(phone__icontains=q)
+                | Q(email__icontains=q)
+                | Q(conductor_profile__full_name__icontains=q)
+                | Q(conductor_profile__employee_id__icontains=q)
+                | Q(driver_profile__full_name__icontains=q)
+                | Q(profile__full_name__icontains=q)
+            )
+
+        queryset = queryset.order_by('-created_at')
+        serializer = StaffAccountSerializer(queryset, many=True)
+        return api_success(
+            data=serializer.data,
+            message=f"Retrieved {len(serializer.data)} staff account(s)."
+        )
